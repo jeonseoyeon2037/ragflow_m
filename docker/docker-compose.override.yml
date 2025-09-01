@@ -1,0 +1,101 @@
+# 개발용 핫리로드 override (Umi + .env: PORT=9222 기준)
+# 실행 예: docker compose -f docker/docker-compose-base.yml -f docker/docker-compose.yml -f docker/docker-compose.override.yml up -d --force-recreate
+
+services:
+  ragflow:  # 백엔드(API)
+    volumes:
+      # - ../api:/ragflow/api:rw
+      # - ../rag:/ragflow/rag:rw
+      # - ../agent:/ragflow/agent:rw
+      # - ../deepdoc:/ragflow/deepdoc:rw
+      # - ../pyproject.toml:/ragflow/pyproject.toml:ro   # ⬅️ 꼭!
+      - ../:/ragflow:rw
+      - ragflow_venv:/ragflow/.venv    # venv는 컨테이너 전용 (로컬 오염 방지)
+      - ragflow_logs:/ragflow/logs     # 로그/런타임 출력
+    environment:
+      - PYTHONUNBUFFERED=1
+      - RAGFLOW_DEV=1
+    # (이미지에 WORKDIR가 /ragflow라면 생략 가능하지만, 방어용으로 명시 권장)
+    working_dir: /ragflow
+    entrypoint: []          # 이미지 entrypoint.sh 완전히 무시, nginx를 띄우지 않으니 HTTPS(443) 프록시 기능은 꺼집니다.
+    # command: >
+    #   bash -lc '
+    #     set -e
+    #     python -m pip install -U pip setuptools wheel
+    #     pip install -e /ragflow
+    #     exec uvicorn --app-dir /ragflow api.main:app --host 0.0.0.0 --port 9380 --reload
+    #   '
+    # command: >
+    #   bash -lc "pip install -e . &&
+    #             uvicorn api.main:app --host 0.0.0.0 --port 9380 --reload"
+    # command: >
+    #   bash -lc '
+    #     set -euo pipefail
+    #     export PYTHONPATH=/ragflow:$PYTHONPATH
+    #     exec python -m uvicorn --app-dir /ragflow api.ragflow_server:app --host 0.0.0.0 --port 9380 --reload
+    #   '
+    command: >
+      bash -lc '
+        set -euo pipefail
+        python3 -m ensurepip --upgrade || true
+        python3 -m pip install -U pip setuptools wheel uvicorn[standard] gunicorn
+        exec gunicorn api.ragflow_server:app \
+          -k uvicorn.workers.UvicornWorker \
+          --chdir /ragflow \
+          --bind 0.0.0.0:9380 --workers 2 --threads 8 --timeout 120
+      '
+    # python -m ensurepip --upgrade || curl https://bootstrap.pypa.io/get-pip.py -o /tmp/get-pip.py && python /tmp/get-pip.py
+    # 필요 시 호스트에서 API 직접 확인하려면 아래 주석 해제
+    # ports:
+    #   - "9380:9380"
+    ports: []          # 원본의 443:443 매핑 제거(충돌/혼선 방지)
+    networks:
+      - ragflow                  # 동일 네트워크에 붙여 API 호출 가능
+
+
+
+  ragflow-web-dev:  # 프론트(Umi dev)
+    image: node:20-bullseye
+    working_dir: /ragflow/web
+    volumes:
+      # - ../web:/ragflow/web:rw
+      # - ../docs:/ragflow/docs:ro   # ⬅️ 추가
+      # - /ragflow/web/node_modules
+
+      - ../web:/ragflow/web:rw                 # 프론트 소스만 마운트(권장)
+      - ../docs:/ragflow/docs:ro   # ⬅️ 추가
+      - ragflow_web_nm:/ragflow/web/node_modules  # 프론트 의존성
+      - ragflow_umi:/ragflow/web/src/.umi         # Umi 캐시/산출물
+      - ragflow_umi_prod:/ragflow/web/src/.umi-production
+      
+    # 앱 내부 환경은 web/.env를 그대로 사용 (PORT=9222 포함)
+    env_file:
+      - ../web/.env
+    environment:
+      - HOST=0.0.0.0
+      - CHOKIDAR_USEPOLLING=1
+      - WATCHPACK_POLLING=true
+      - BROWSER=none
+      - VITE_API_HOST=http://ragflow:9380   # 컨테이너 네트워크에서 백엔드 접근(서비스명 사용)
+      - CHECK_TIMEOUT_UNIT_SECOND=30
+    entrypoint: [""]                        # node 기본 entrypoint 무시
+    command: >
+      bash -lc "set -e; 
+                # npm cache clean --force && 
+                # npm ci && 
+                exec npx umi dev"
+# npx umi build &&  # (선택 사항) Tailwind 사전 빌드 단계
+    ports:
+      - "9222:9222"   # 호스트 포트도 9222로 고정 매핑
+    depends_on:
+      - ragflow
+    networks:
+      - ragflow
+
+
+volumes:
+  ragflow_venv:
+  ragflow_logs:
+  ragflow_web_nm:
+  ragflow_umi:
+  ragflow_umi_prod:
